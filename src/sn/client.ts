@@ -284,14 +284,16 @@ async function callSync(
       params,
     );
   } catch (err) {
+    // 401 (unknown token) and 498 (`expired-access-token`) both call for a
+    // refresh; anything else — 429, 5xx, a non-JSON body — must surface as-is.
     if (
       !(err instanceof http.SnApiError) ||
-      err.status !== 401 ||
+      (err.status !== 401 && err.status !== 498) ||
       !state.refreshToken
     ) {
       throw err;
     }
-    logger.info("Access token rejected (401); refreshing");
+    logger.info(`Access token rejected (${err.status}); refreshing`);
     let fresh: http.SessionTokens;
     try {
       fresh = await http.refreshSession(

@@ -9,7 +9,7 @@ vi.mock("undici", () => ({
   },
 }));
 
-import { getLoginParams, SnApiError } from "./http.js";
+import { getLoginParams, refreshSession, SnApiError } from "./http.js";
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -256,5 +256,88 @@ describe("snFetch (via getLoginParams)", () => {
         "challenge",
       ),
     ).rejects.toThrow(/\[REDACTED\]/);
+  });
+});
+
+describe("refreshSession", () => {
+  afterEach(() => fetchMock.mockReset());
+
+  // api.standardnotes.com is only reachable through its api-gateway, whose
+  // HttpServiceProxy nests every downstream body under `data`. snFetch unwraps
+  // that one level, so the rotated pair sits at data.session — reading it off
+  // the top level returned undefined tokens, which callSync then persisted
+  // over the stored session.
+  it("returns the rotated token pair from the gateway-wrapped body", async () => {
+    const session = {
+      access_token: "1:sess-uuid:new-access",
+      refresh_token: "1:sess-uuid:new-refresh",
+      access_expiration: 1_800_000_000_000,
+      refresh_expiration: 1_830_000_000_000,
+      readonly_access: false,
+    };
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ meta: { auth: {} }, data: { session } }),
+    );
+
+    const fresh = await refreshSession(
+      { serverUrl: "https://api.standardnotes.com" },
+      "1:sess-uuid:old-access",
+      "1:sess-uuid:old-refresh",
+    );
+
+    expect(fresh).toEqual(session);
+  });
+
+  it("refuses a body without a token pair instead of returning undefined tokens", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ meta: { auth: {} }, data: {} }),
+    );
+
+    await expect(
+      refreshSession(
+        { serverUrl: "https://api.standardnotes.com" },
+        "1:sess-uuid:old-access",
+        "1:sess-uuid:old-refresh",
+      ),
+    ).rejects.toThrow(/contains no new tokens/);
+  });
+
+  // The server locates the session from body.access_token — not from the
+  // Authorization header — and checks the refresh token against its hash.
+  it("sends the current pair in the body and the access token as Bearer", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        data: {
+          session: {
+            access_token: "new-access",
+            refresh_token: "new-refresh",
+            access_expiration: 0,
+            refresh_expiration: 0,
+          },
+        },
+      }),
+    );
+
+    await refreshSession(
+      { serverUrl: "https://example.test" },
+      "old-access",
+      "old-refresh",
+    );
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "https://example.test/v1/sessions/refresh",
+    );
+    const init = fetchMock.mock.calls[0]?.[1] as {
+      headers: HeadersInit;
+      body: string;
+    };
+    expect(new Headers(init.headers).get("Authorization")).toBe(
+      "Bearer old-access",
+    );
+    expect(JSON.parse(init.body)).toEqual({
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      api: "20200115",
+    });
   });
 });

@@ -358,16 +358,28 @@ export async function refreshSession(
   accessToken: string,
   refreshToken: string,
 ): Promise<SessionTokens> {
-  return snFetch<SessionTokens>(`${cfg.serverUrl}/v1/sessions/refresh`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  // The auth service answers `{ session: {...} }`, which the api-gateway nests
+  // under `data` — the only level snFetch unwraps. The official clients read
+  // response.data.session; a top-level read here yielded undefined tokens.
+  const body = await snFetch<{ session?: Partial<SessionTokens> }>(
+    `${cfg.serverUrl}/v1/sessions/refresh`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        api: "20200115",
+      }),
     },
-    body: JSON.stringify({
-      access_token: accessToken,
-      refresh_token: refreshToken,
-      api: "20200115",
-    }),
-  });
+  );
+  const fresh = body.session;
+  // Never hand back an empty pair: the caller persists it over the stored session.
+  if (!fresh?.access_token || !fresh?.refresh_token) {
+    throw new Error("Session refresh response contains no new tokens.");
+  }
+  return fresh as SessionTokens;
 }

@@ -4,6 +4,10 @@
 
 The keychain lookup (`service: mcp-standardnotes`, `account: SN_EMAIL`) found nothing. Make sure `SN_EMAIL` matches the email you used at login **exactly** (case-sensitive on some OSes).
 
+### "Session refresh failed; run `npm run login` to re-authenticate."
+
+The access token expired and the server refused to issue a new one, so the stored session cannot recover — run `npm run login` again. An access token expiring on its own never reaches you (it is renewed transparently through the refresh token), so the refresh token is what gave out: it expired (about a year after the last renewal on a default server), or the session was invalidated by a password/email change or a "sign out everywhere" from another device.
+
 ### "Account is not on protocol 004..."
 
 Legacy 003 accounts are rejected. Upgrade via the official Standard Notes app (Preferences → Security → Upgrade Encryption).

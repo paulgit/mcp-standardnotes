@@ -11,7 +11,7 @@ Tracking what's left to implement. Items are ordered roughly by priority, not by
 
 ## Auth / session
 
-- [x] **Wire up session refresh.** `callSync` in `src/sn/client.ts` now detects 401, calls `refreshSession`, persists the new tokens to keychain, and retries once.
+- [x] **Wire up session refresh.** `callSync` in `src/sn/client.ts` now detects 401 and 498 (`expired-access-token`), calls `refreshSession`, persists the new tokens to keychain, and retries once.
 - [x] **Rate-limit handling** — `snFetch` raises a clear `SnApiError` (tag `rate-limited`) on HTTP 429, with `retry-after` if the server sends it. No auto-retry.
 - [x] **Logout command** — `npm run logout` (or `npm run logout -- <email>`) wipes the keychain entry.
 - [x] **MFA UX in CLI** — clearer prompt ("Two-factor code (6 digits)"), validation of empty input, and a friendly error when MFA is required but no prompt is wired (i.e. MCP runtime, not the interactive CLI).

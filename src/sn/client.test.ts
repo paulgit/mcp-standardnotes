@@ -6,12 +6,14 @@ const {
   saveSessionMock,
   getLoginParamsMock,
   loginMock,
+  refreshSessionMock,
 } = vi.hoisted(() => ({
   syncMock: vi.fn(),
   loadSessionMock: vi.fn(),
   saveSessionMock: vi.fn(),
   getLoginParamsMock: vi.fn(),
   loginMock: vi.fn(),
+  refreshSessionMock: vi.fn(),
 }));
 
 vi.mock("./http.js", async () => {
@@ -21,6 +23,7 @@ vi.mock("./http.js", async () => {
     sync: syncMock,
     getLoginParams: getLoginParamsMock,
     login: loginMock,
+    refreshSession: refreshSessionMock,
   };
 });
 
@@ -172,5 +175,111 @@ describe("createClientFromLogin MFA handling", () => {
     ).rejects.toThrow(/Two-factor authentication is enabled/);
 
     expect(loginMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("callSync session refresh", () => {
+  const storedSession = {
+    serverUrl: "https://example.test",
+    email: "a@b.co",
+    sessionPayload: { access_token: "stale-access", refresh_token: "stale-refresh" },
+    masterKeyHex: "00".repeat(32),
+    keyParams: { version: "004", identifier: "a@b.co", pw_nonce: "n" },
+    savedAt: new Date().toISOString(),
+  };
+  const rotatedTokens = {
+    access_token: "fresh-access",
+    refresh_token: "fresh-refresh",
+    access_expiration: 0,
+    refresh_expiration: 0,
+  };
+  const emptyPage = {
+    retrieved_items: [],
+    saved_items: [],
+    conflicts: [],
+    sync_token: "sync-token",
+  };
+
+  afterEach(() => {
+    syncMock.mockReset();
+    loadSessionMock.mockReset();
+    saveSessionMock.mockReset();
+    refreshSessionMock.mockReset();
+  });
+
+  // The bootstrap always ends in "No items_key decrypted" here (the fake master
+  // key cannot decrypt anything); what matters is what went over the wire.
+  //
+  // 498 is the status that matters in practice: it is what the SN gateway
+  // answers once the access token has expired, and the old 401-only check let
+  // it through untouched — every call then failed until the user re-logged in.
+  it.each<[number, string, string]>([
+    [401, "invalid-auth", "Invalid login credentials."],
+    [498, "expired-access-token", "The provided access token has expired."],
+  ])(
+    "refreshes on HTTP %i, persists the rotated pair and retries with the new access token",
+    async (status, tag, message) => {
+      loadSessionMock.mockResolvedValue(storedSession);
+      syncMock.mockRejectedValueOnce(new SnApiError(message, tag, status, undefined));
+      refreshSessionMock.mockResolvedValue(rotatedTokens);
+      syncMock.mockResolvedValue(emptyPage);
+
+      await expect(
+        createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" }),
+      ).rejects.toThrow(/No items_key decrypted/);
+
+      expect(refreshSessionMock).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMock.mock.calls[0]?.[1]).toBe("stale-access");
+      expect(refreshSessionMock.mock.calls[0]?.[2]).toBe("stale-refresh");
+      expect(syncMock).toHaveBeenCalledTimes(2);
+      expect(syncMock.mock.calls[1]?.[0]).toMatchObject({ authToken: "fresh-access" });
+      expect(saveSessionMock).toHaveBeenCalledTimes(1);
+      expect(saveSessionMock.mock.calls[0]?.[1]).toMatchObject({
+        sessionPayload: { access_token: "fresh-access", refresh_token: "fresh-refresh" },
+      });
+    },
+  );
+
+  it("does not treat a rate limit as an auth failure", async () => {
+    loadSessionMock.mockResolvedValue(storedSession);
+    syncMock.mockRejectedValueOnce(
+      new SnApiError(
+        "Rate limited by Standard Notes server (HTTP 429).",
+        "rate-limited",
+        429,
+        undefined,
+      ),
+    );
+
+    await expect(
+      createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" }),
+    ).rejects.toThrow(/Rate limited/);
+
+    expect(refreshSessionMock).not.toHaveBeenCalled();
+    expect(syncMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns a refused refresh into a re-login instruction and leaves the stored session alone", async () => {
+    loadSessionMock.mockResolvedValue(storedSession);
+    syncMock.mockRejectedValueOnce(
+      new SnApiError(
+        "The provided access token has expired.",
+        "expired-access-token",
+        498,
+        undefined,
+      ),
+    );
+    refreshSessionMock.mockRejectedValueOnce(
+      new SnApiError("The refresh token has expired.", "expired-refresh-token", 400, undefined),
+    );
+
+    await expect(
+      createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" }),
+    ).rejects.toThrow(
+      /Session refresh failed; run `npm run login` to re-authenticate\. The refresh token has expired\./,
+    );
+
+    expect(syncMock).toHaveBeenCalledTimes(1);
+    expect(saveSessionMock).not.toHaveBeenCalled();
   });
 });
